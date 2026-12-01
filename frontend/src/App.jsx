@@ -33,6 +33,7 @@ import { ConfidenceSlider } from './components/ConfidenceSlider'
 const InspectionHistory = lazy(() => import('./components/InspectionHistory'))
 const InspectionAnalytics = lazy(() => import('./components/InspectionAnalytics'))
 const InspectionComparison = lazy(() => import('./components/InspectionComparison'))
+const ActiveLearning = lazy(() => import('./components/ActiveLearning'))
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
@@ -41,6 +42,7 @@ const NAV_TABS = [
   { id: 'history', label: 'History', icon: History },
   { id: 'analytics', label: 'Analytics', icon: Activity },
   { id: 'comparison', label: 'Comparison', icon: GitCompareArrows },
+  { id: 'active-learning', label: 'Active Learning', icon: Microscope },
 ]
 
 function App() {
@@ -929,6 +931,14 @@ function App() {
         ) : activeTab === 'analytics' ? (
           <Suspense fallback={<LoadingPanel message="Loading Inspection Analytics..." />}>
             <InspectionAnalytics />
+          </Suspense>
+        ) : activeTab === 'comparison' ? (
+          <Suspense fallback={<LoadingPanel message="Loading Inspection Comparison..." />}>
+            <InspectionComparison />
+          </Suspense>
+        ) : activeTab === 'active-learning' ? (
+          <Suspense fallback={<LoadingPanel message="Loading Active Learning..." />}>
+            <ActiveLearning />
           </Suspense>
         ) : (
           <Suspense fallback={<LoadingPanel message="Loading Inspection Comparison..." />}>
