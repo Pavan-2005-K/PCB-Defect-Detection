@@ -1,21 +1,18 @@
+import { useEffect, useState } from 'react'
 
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-} from 'react'
-
-import { supabase } from '../lib/supabase'
-
-const AuthContext = createContext(null)
+import { supabase, supabaseConfigError } from '../lib/supabase'
+import { AuthContext } from './authContextObject'
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [session, setSession] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(!supabaseConfigError)
 
   useEffect(() => {
+    if (!supabase) {
+      return undefined
+    }
+
     let mounted = true
 
     async function initializeAuth() {
@@ -51,6 +48,10 @@ export function AuthProvider({ children }) {
   }, [])
 
   async function register(fullName, email, password) {
+    if (!supabase) {
+      throw new Error(supabaseConfigError)
+    }
+
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
@@ -67,6 +68,10 @@ export function AuthProvider({ children }) {
   }
 
   async function login(email, password) {
+    if (!supabase) {
+      throw new Error(supabaseConfigError)
+    }
+
     const { data, error } =
       await supabase.auth.signInWithPassword({
         email,
@@ -79,6 +84,10 @@ export function AuthProvider({ children }) {
   }
 
   async function logout() {
+    if (!supabase) {
+      throw new Error(supabaseConfigError)
+    }
+
     const { error } = await supabase.auth.signOut()
 
     if (error) throw error
@@ -88,6 +97,7 @@ export function AuthProvider({ children }) {
     user,
     session,
     loading,
+    configError: supabaseConfigError,
     register,
     login,
     logout,
@@ -99,14 +109,4 @@ export function AuthProvider({ children }) {
       {children}
     </AuthContext.Provider>
   )
-}
-
-export function useAuth() {
-  const context = useContext(AuthContext)
-
-  if (!context) {
-    throw new Error('useAuth must be used inside AuthProvider')
-  }
-
-  return context
 }
