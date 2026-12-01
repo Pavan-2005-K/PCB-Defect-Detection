@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.detection import router as detection_router
 from app.api.reports import router as report_router
+from app.api.active_learning import router as active_learning_router
 app = FastAPI(
     title="PCB Defect Detection API",
     description="YOLOv8-based PCB defect detection and localization system",
@@ -43,3 +44,4 @@ def health_check():
 
 app.include_router(detection_router)
 app.include_router(report_router)
+app.include_router(active_learning_router)

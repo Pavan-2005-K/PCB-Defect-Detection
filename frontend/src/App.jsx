@@ -28,6 +28,7 @@ import DefectReferenceSection from './components/DefectReferenceSection'
 import ImageLightboxModal from './components/ImageLightboxModal'
 import InspectionResults from './components/InspectionResults'
 import { AlertBanner, LoadingPanel } from './components/StatusStates'
+import { ConfidenceSlider } from './components/ConfidenceSlider'
 
 const InspectionHistory = lazy(() => import('./components/InspectionHistory'))
 const InspectionAnalytics = lazy(() => import('./components/InspectionAnalytics'))
@@ -53,6 +54,16 @@ function App() {
   const [previewDimensions, setPreviewDimensions] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
   const [confidence, setConfidence] = useState(0.25)
+  const [debouncedConfidence, setDebouncedConfidence] = useState(0.25)
+
+  // Debounce confidence updates to avoid excessive re-detections
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedConfidence(confidence)
+    }, 300)
+
+    return () => clearTimeout(timer)
+  }, [confidence])
 
   const [loading, setLoading] = useState(false)
   const [reportLoading, setReportLoading] = useState(false)
@@ -275,7 +286,7 @@ function App() {
       formData.append('file', file)
 
       const response = await fetch(
-        `${API_URL}/api/v1/detect?confidence=${confidence}`,
+        `${API_URL}/api/v1/detect?confidence=${debouncedConfidence}`,
         {
           method: 'POST',
           headers: getAuthHeaders(),
@@ -364,7 +375,7 @@ function App() {
       formData.append('file', file)
 
       const response = await fetch(
-        `${API_URL}/api/v1/report?confidence=${confidence}`,
+        `${API_URL}/api/v1/report?confidence=${debouncedConfidence}`,
         {
           method: 'POST',
           headers: getAuthHeaders(),
@@ -428,7 +439,7 @@ function App() {
       formData.append('file', file)
 
       const response = await fetch(
-        `${API_URL}/api/v1/report/csv?confidence=${confidence}`,
+        `${API_URL}/api/v1/report/csv?confidence=${debouncedConfidence}`,
         {
           method: 'POST',
           headers: getAuthHeaders(),
@@ -830,35 +841,12 @@ function App() {
                       </div>
                     </div>
 
-                    <input
-                      id="confidence-threshold-slider"
-                      type="range"
-                      min="0.05"
-                      max="0.95"
-                      step="0.05"
-                      value={confidence}
-                      aria-describedby="confidence-threshold-help"
-                      onChange={(e) => {
-                        setConfidence(Number(e.target.value))
-                        setResult(null)
-                        setSaveMessage('')
-                      }}
-                      className="pcb-slider"
-                    />
-
-                    <div className="mt-2 flex justify-between text-[11px] text-slate-400">
-                      <span>5% (0.05) · More detections</span>
-                      <span>95% (0.95) · Stricter</span>
-                    </div>
-
-                    <p
-                      id="confidence-threshold-help"
-                      className="mt-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs leading-5 text-slate-400"
-                    >
-                      Predictions below <strong className="text-slate-200">{thresholdPercent}%</strong>{' '}
-                      confidence are filtered out. Lower thresholds detect subtle anomalies; higher
-                      thresholds reduce false alarms. Default is 25% (0.25).
-                    </p>
+                    <ConfidenceSlider
+  value={confidence}
+  onChange={setConfidence}
+  label="Confidence Threshold"
+  step={0.05}
+  debounceMs={300} />
                   </div>
 
                   <div className="mb-5 rounded-xl border border-slate-800 bg-slate-950 p-4">
