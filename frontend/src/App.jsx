@@ -1,43 +1,78 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import {
   Activity,
-  History,
-  GitCompareArrows,
-  AlertCircle,
-  CheckCircle2,
   Cpu,
-  Download,
   FileImage,
-  FileSpreadsheet,
-  Image as ImageIcon,
+  GitCompareArrows,
+  History,
   LoaderCircle,
+  LogOut,
+  Maximize2,
   Microscope,
+  RefreshCw,
   ScanSearch,
   ShieldCheck,
+  Sliders,
   Upload,
   X,
 } from 'lucide-react'
 
-import { useAuth } from './contexts/AuthContext'
+import { useAuth } from './contexts/useAuth'
 import { supabase } from './lib/supabase'
-import InspectionHistory from './components/InspectionHistory'
-import InspectionAnalytics from './components/InspectionAnalytics'
-import InspectionComparison from './components/InspectionComparison'
+import {
+  formatFileSize,
+  formatImageTypeLabel,
+  validatePcbImageFile,
+} from './utils/fileValidation'
+import DefectReferenceSection from './components/DefectReferenceSection'
+import ImageLightboxModal from './components/ImageLightboxModal'
+import InspectionResults from './components/InspectionResults'
+import { AlertBanner, LoadingPanel } from './components/StatusStates'
 
-const API_URL = 'http://127.0.0.1:8000'
+const InspectionHistory = lazy(() => import('./components/InspectionHistory'))
+const InspectionAnalytics = lazy(() => import('./components/InspectionAnalytics'))
+const InspectionComparison = lazy(() => import('./components/InspectionComparison'))
 
-const DEFECT_TYPES = [
-  'mouse_bite',
-  'spur',
-  'missing_hole',
-  'short',
-  'open_circuit',
-  'spurious_copper',
+const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+
+const NAV_TABS = [
+  { id: 'dashboard', label: 'Dashboard', icon: ScanSearch },
+  { id: 'history', label: 'History', icon: History },
+  { id: 'analytics', label: 'Analytics', icon: Activity },
+  { id: 'comparison', label: 'Comparison', icon: GitCompareArrows },
 ]
 
 function App() {
-  const { user, session } = useAuth()
+  const { user, session, logout } = useAuth()
   const [activeTab, setActiveTab] = useState('dashboard')
+
+  const fileInputRef = useRef(null)
+
+  const [file, setFile] = useState(null)
+  const [originalPreview, setOriginalPreview] = useState('')
+  const [previewDimensions, setPreviewDimensions] = useState(null)
+  const [isDragging, setIsDragging] = useState(false)
+  const [confidence, setConfidence] = useState(0.25)
+
+  const [loading, setLoading] = useState(false)
+  const [reportLoading, setReportLoading] = useState(false)
+  const [csvLoading, setCsvLoading] = useState(false)
+  const [savingInspection, setSavingInspection] = useState(false)
+  const [saveMessage, setSaveMessage] = useState('')
+
+  const [error, setError] = useState('')
+  const [logoutError, setLogoutError] = useState('')
+  const [result, setResult] = useState(null)
+  const [previewLightboxOpen, setPreviewLightboxOpen] = useState(false)
+
+  // Revoke object URL on preview replacement or unmount without synchronous setState in effect.
+  useEffect(() => {
+    return () => {
+      if (originalPreview) {
+        URL.revokeObjectURL(originalPreview)
+      }
+    }
+  }, [originalPreview])
 
   const getAuthHeaders = () => {
     if (!session?.access_token) {
@@ -49,56 +84,61 @@ function App() {
     }
   }
 
-  const [file, setFile] = useState(null)
-  const [originalPreview, setOriginalPreview] = useState('')
-  const [confidence, setConfidence] = useState(0.25)
+  const applySelectedFile = (selectedFile) => {
+    const validation = validatePcbImageFile(selectedFile)
 
-  const [loading, setLoading] = useState(false)
-  const [reportLoading, setReportLoading] = useState(false)
-  const [csvLoading, setCsvLoading] = useState(false)
-  const [savingInspection, setSavingInspection] = useState(false)
-  const [saveMessage, setSaveMessage] = useState('')
-
-  const [error, setError] = useState('')
-  const [result, setResult] = useState(null)
-
-  useEffect(() => {
-    if (!file) {
-      setOriginalPreview('')
-      return
+    if (!validation.valid) {
+      setError(validation.error)
+      return false
     }
 
-    const previewUrl = URL.createObjectURL(file)
-    setOriginalPreview(previewUrl)
-
-    return () => URL.revokeObjectURL(previewUrl)
-  }, [file])
-
-  const handleFileChange = (event) => {
-    const selectedFile = event.target.files?.[0]
-
-    if (!selectedFile) return
-
-    if (
-      !['image/jpeg', 'image/png', 'image/webp'].includes(
-        selectedFile.type
-      )
-    ) {
-      setError('Please select a JPG, PNG, or WebP image.')
-      event.target.value = ''
-      return
-    }
-
-    if (selectedFile.size > 10 * 1024 * 1024) {
-      setError('Image size must be less than 10 MB.')
-      event.target.value = ''
-      return
-    }
-
+    const previewUrl = URL.createObjectURL(selectedFile)
     setFile(selectedFile)
+    setOriginalPreview(previewUrl)
+    setPreviewDimensions(null)
     setResult(null)
     setError('')
     setSaveMessage('')
+    return true
+  }
+
+  const handleFileChange = (event) => {
+    const selectedFile = event.target.files?.[0]
+    if (!selectedFile) return
+
+    const ok = applySelectedFile(selectedFile)
+    if (!ok) {
+      event.target.value = ''
+    }
+  }
+
+  const handleDragOver = (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!isDragging) setIsDragging(true)
+  }
+
+  const handleDragLeave = (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      setIsDragging(false)
+    }
+  }
+
+  const handleDrop = (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setIsDragging(false)
+
+    const droppedFile = event.dataTransfer?.files?.[0]
+    if (droppedFile) {
+      applySelectedFile(droppedFile)
+    }
+  }
+
+  const triggerFilePicker = () => {
+    fileInputRef.current?.click()
   }
 
   const getErrorMessage = (responseData, fallback) => {
@@ -128,6 +168,10 @@ function App() {
   const saveInspection = async (inspectionResult) => {
     if (!user?.id) {
       throw new Error('You must be signed in to save an inspection.')
+    }
+
+    if (!supabase) {
+      throw new Error('Supabase client is not configured.')
     }
 
     if (!inspectionResult?.annotated_image) {
@@ -428,623 +472,521 @@ function App() {
 
   const resetInspection = () => {
     setFile(null)
+    setOriginalPreview('')
+    setPreviewDimensions(null)
     setResult(null)
     setError('')
     setSaveMessage('')
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ''
+    }
   }
 
-  const defectCounts = result?.defect_counts || {}
+  const handleLogout = async () => {
+    setLogoutError('')
+    try {
+      await logout()
+    } catch (err) {
+      setLogoutError(err.message || 'Unable to sign out right now.')
+    }
+  }
+
+  const thresholdPercent = Math.round(confidence * 100)
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen bg-[#070b14] text-slate-100">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
 
-      {/* Navigation */}
-      <header className="border-b border-slate-800 bg-slate-950">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-4">
+      {/* Top Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#070b14]/95 backdrop-blur-xs">
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-3.5 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-2 text-cyan-400">
+                <Microscope className="h-5 w-5" aria-hidden="true" />
+              </div>
 
-          <div className="flex items-center gap-3">
-            <div className="rounded-xl bg-cyan-500/10 p-2.5">
-              <Microscope className="h-6 w-6 text-cyan-400" />
+              <div>
+                <h1 className="text-base font-bold tracking-tight text-white sm:text-lg">
+                  PCB<span className="text-cyan-400">Vision</span>
+                </h1>
+                <p className="text-[11px] text-slate-400">
+                  Defect Detection &amp; Localization
+                </p>
+              </div>
             </div>
 
-            <div>
-              <h1 className="text-lg font-bold tracking-wide">
-                PCB<span className="text-cyan-400">Vision</span>
-              </h1>
-
-              <p className="text-xs text-slate-500">
-                Defect Detection System
-              </p>
+            <div className="flex items-center gap-2 lg:hidden">
+              {user?.email && (
+                <span className="hidden max-w-[140px] truncate text-xs text-slate-400 sm:inline">
+                  {user.email}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleLogout}
+                aria-label="Sign out"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white"
+              >
+                <LogOut size={14} aria-hidden="true" />
+                <span>Sign Out</span>
+              </button>
             </div>
           </div>
 
-          {/* Dashboard, History, Analytics and Comparison navigation */}
-          <nav className="flex items-center gap-2">
-
-            <button
-              onClick={() => setActiveTab('dashboard')}
-              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition ${
-                activeTab === 'dashboard'
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <nav
+              aria-label="Primary navigation"
+              className="grid w-full grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-1 sm:flex sm:w-auto sm:flex-wrap sm:items-center"
             >
-              <ScanSearch size={16} />
-              Dashboard
-            </button>
+              {NAV_TABS.map((tab) => {
+                const Icon = tab.icon
+                const isActive = activeTab === tab.id
 
-            <button
-              onClick={() => setActiveTab('history')}
-              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition ${
-                activeTab === 'history'
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <History size={16} />
-              History
-            </button>
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium transition sm:text-sm ${
+                      isActive
+                        ? 'bg-cyan-500 font-semibold text-slate-950'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Icon size={15} aria-hidden="true" />
+                    <span>{tab.label}</span>
+                  </button>
+                )
+              })}
+            </nav>
 
-            <button
-              onClick={() => setActiveTab('analytics')}
-              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition ${
-                activeTab === 'analytics'
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <Activity size={16} />
-              Analytics
-            </button>
-
-            <button
-              onClick={() => setActiveTab('comparison')}
-              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition ${
-                activeTab === 'comparison'
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <GitCompareArrows size={16} />
-              Comparison
-            </button>
-
-          </nav>
-
+            <div className="hidden items-center gap-3 border-l border-slate-800 pl-3 lg:flex">
+              {user?.email && (
+                <span
+                  title={user.email}
+                  className="max-w-[170px] truncate text-xs text-slate-400"
+                >
+                  {user.email}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+              >
+                <LogOut size={14} aria-hidden="true" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-8 px-5 py-8">
+      <main id="main-content" className="mx-auto max-w-7xl space-y-7 px-4 py-6 sm:px-6 sm:py-8">
+        {logoutError && (
+          <AlertBanner variant="error">{logoutError}</AlertBanner>
+        )}
 
         {activeTab === 'dashboard' ? (
           <>
+            {/* Page Heading */}
+            <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+              <div>
+                <div className="mb-1.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-400">
+                  <ScanSearch size={14} aria-hidden="true" />
+                  <span>AI-Powered Quality Inspection</span>
+                </div>
 
-            {/* Page heading */}
-            <section>
-              <div className="mb-2 flex items-center gap-2 text-sm text-cyan-400">
-                <ScanSearch size={16} />
-                <span>AI POWERED QUALITY INSPECTION</span>
+                <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+                  PCB Defect Inspection Workspace
+                </h2>
+
+                <p className="mt-1.5 max-w-2xl text-sm leading-6 text-slate-400">
+                  Upload a printed circuit board image, configure the YOLOv8 Nano
+                  confidence threshold, localize defects, and export engineering reports.
+                </p>
               </div>
-
-              <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
-                PCB Defect Inspection
-              </h2>
-
-              <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
-                Upload a printed circuit board image and use the YOLOv8 Nano
-                model to identify and localize manufacturing defects.
-              </p>
             </section>
 
-            {/* Model information */}
-            <section className="grid gap-4 sm:grid-cols-3">
-
+            {/* System Overview Cards */}
+            <section
+              aria-label="Inspection system specifications"
+              className="grid gap-4 sm:grid-cols-3"
+            >
               <InfoCard
-                icon={<Cpu />}
+                icon={<Cpu size={18} aria-hidden="true" />}
                 label="Detection Model"
                 value="YOLOv8 Nano"
+                detail="Multi-class object detector"
               />
 
               <InfoCard
-                icon={<ShieldCheck />}
+                icon={<ShieldCheck size={18} aria-hidden="true" />}
                 label="Supported Defects"
                 value="6 Categories"
+                detail="Mouse Bite to Spurious Copper"
               />
 
               <InfoCard
-                icon={<Activity />}
-                label="Backend"
-                value="FastAPI"
+                icon={<Activity size={18} aria-hidden="true" />}
+                label="Inference Engine"
+                value="FastAPI + PyTorch"
+                detail="Authenticated REST pipeline"
               />
-
             </section>
 
-            {/* Upload and detection settings */}
+            {/* Upload and Detection Configuration */}
             <section className="grid gap-6 lg:grid-cols-5">
+              {/* PCB Image Upload Card */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-5 sm:p-6 lg:col-span-3">
+                <div className="mb-4 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Upload className="text-cyan-400" size={18} aria-hidden="true" />
+                    <h3 className="text-base font-semibold text-white sm:text-lg">
+                      1. Upload PCB Image
+                    </h3>
+                  </div>
 
-              {/* Image upload */}
-              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 lg:col-span-3">
-
-                <div className="mb-5 flex items-center gap-2">
-                  <Upload className="text-cyan-400" size={20} />
-
-                  <h3 className="text-lg font-semibold">
-                    Upload PCB Image
-                  </h3>
+                  <span className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-medium text-slate-300">
+                    JPG · PNG · WebP · Max 10 MB
+                  </span>
                 </div>
+
+                <input
+                  ref={fileInputRef}
+                  id="pcb-file-input"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleFileChange}
+                  className="sr-only"
+                  aria-describedby="pcb-upload-constraints"
+                />
 
                 {!file ? (
-                  <label className="flex min-h-64 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-700 bg-slate-950/60 p-6 text-center transition hover:border-cyan-500">
-
-                    <div className="mb-4 rounded-full bg-cyan-500/10 p-4">
-                      <FileImage className="h-8 w-8 text-cyan-400" />
+                  <div
+                    onDragEnter={handleDragOver}
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                    className={`flex min-h-64 flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition ${
+                      isDragging
+                        ? 'border-cyan-400 bg-cyan-500/10'
+                        : 'border-slate-700 bg-slate-950/70 hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="mb-4 rounded-xl border border-cyan-500/25 bg-cyan-500/10 p-3.5 text-cyan-400">
+                      <FileImage className="h-7 w-7" aria-hidden="true" />
                     </div>
 
-                    <p className="font-medium">
-                      Click to upload PCB image
+                    <p className="text-sm font-semibold text-white sm:text-base">
+                      {isDragging
+                        ? 'Drop PCB image here'
+                        : 'Drag and drop a PCB image here'}
                     </p>
 
-                    <p className="mt-2 text-sm text-slate-500">
-                      JPG, PNG or WebP · Maximum 10 MB
+                    <p
+                      id="pcb-upload-constraints"
+                      className="mt-1.5 text-xs text-slate-400 sm:text-sm"
+                    >
+                      Supported formats: JPG, PNG, or WebP up to 10 MB
                     </p>
+
+                    <button
+                      type="button"
+                      onClick={triggerFilePicker}
+                      className="mt-5 inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400"
+                    >
+                      <Upload size={15} aria-hidden="true" />
+                      <span>Browse PCB Image</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="overflow-hidden rounded-xl border border-slate-700 bg-slate-950">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-300">
+                          {formatImageTypeLabel(file.type)}
+                        </span>
+                        <span className="text-xs text-slate-400">
+                          Ready for inspection
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewLightboxOpen(true)}
+                          aria-label="Enlarge uploaded PCB preview"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-cyan-500/40 hover:text-cyan-300"
+                        >
+                          <Maximize2 size={12} aria-hidden="true" />
+                          <span>Enlarge</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={triggerFilePicker}
+                          aria-label="Replace selected PCB image"
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                        >
+                          <RefreshCw size={12} aria-hidden="true" />
+                          <span>Replace</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={resetInspection}
+                          aria-label="Remove selected PCB image"
+                          className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-300 transition hover:bg-red-500/20"
+                        >
+                          <X size={13} aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex min-h-56 items-center justify-center bg-[#060911] p-3">
+                      <img
+                        src={originalPreview}
+                        alt={`Selected PCB image: ${file.name}`}
+                        onLoad={(event) => {
+                          setPreviewDimensions({
+                            width: event.currentTarget.naturalWidth,
+                            height: event.currentTarget.naturalHeight,
+                          })
+                        }}
+                        className="max-h-72 w-full object-contain"
+                      />
+                    </div>
+
+                    <div className="grid gap-2 border-t border-slate-800 px-4 py-3 text-xs sm:grid-cols-3">
+                      <div className="min-w-0 sm:col-span-2">
+                        <span className="block text-[11px] text-slate-500">
+                          File Name
+                        </span>
+                        <p
+                          title={file.name}
+                          className="truncate font-medium text-slate-100"
+                        >
+                          {file.name}
+                        </p>
+                      </div>
+
+                      <div className="flex gap-4 sm:justify-end">
+                        <div>
+                          <span className="block text-[11px] text-slate-500">
+                            Size
+                          </span>
+                          <span className="font-mono text-slate-200">
+                            {formatFileSize(file.size)}
+                          </span>
+                        </div>
+                        {previewDimensions && (
+                          <div>
+                            <span className="block text-[11px] text-slate-500">
+                              Dimensions
+                            </span>
+                            <span className="font-mono text-slate-200">
+                              {previewDimensions.width} × {previewDimensions.height}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Detection Configuration Card */}
+              <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900 p-5 sm:p-6 lg:col-span-2">
+                <div>
+                  <div className="mb-4 flex items-center gap-2">
+                    <Sliders className="text-cyan-400" size={18} aria-hidden="true" />
+                    <h3 className="text-base font-semibold text-white sm:text-lg">
+                      2. Detection Configuration
+                    </h3>
+                  </div>
+
+                  <div className="mb-5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="confidence-threshold-slider"
+                        className="text-sm font-medium text-slate-200"
+                      >
+                        Confidence Threshold
+                      </label>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-sm font-semibold text-cyan-300">
+                          {thresholdPercent}%
+                        </span>
+                        <span className="font-mono text-xs text-slate-400">
+                          ({confidence.toFixed(2)})
+                        </span>
+                      </div>
+                    </div>
 
                     <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      onChange={handleFileChange}
-                      className="hidden"
+                      id="confidence-threshold-slider"
+                      type="range"
+                      min="0.05"
+                      max="0.95"
+                      step="0.05"
+                      value={confidence}
+                      aria-describedby="confidence-threshold-help"
+                      onChange={(e) => {
+                        setConfidence(Number(e.target.value))
+                        setResult(null)
+                        setSaveMessage('')
+                      }}
+                      className="pcb-slider"
                     />
 
-                  </label>
-                ) : (
+                    <div className="mt-2 flex justify-between text-[11px] text-slate-400">
+                      <span>5% (0.05) · More detections</span>
+                      <span>95% (0.95) · Stricter</span>
+                    </div>
 
-                  <div className="relative overflow-hidden rounded-xl border border-slate-700 bg-slate-950">
-
-                    <button
-                      onClick={resetInspection}
-                      className="absolute right-3 top-3 z-10 rounded-lg bg-slate-900/90 p-2 text-slate-300 hover:text-red-400"
-                      title="Remove image"
+                    <p
+                      id="confidence-threshold-help"
+                      className="mt-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs leading-5 text-slate-400"
                     >
-                      <X size={18} />
-                    </button>
-
-                    <img
-                      src={originalPreview}
-                      alt="Uploaded PCB"
-                      className="max-h-80 w-full object-contain"
-                    />
-
-                    <div className="border-t border-slate-800 p-3">
-                      <p className="truncate text-sm font-medium">
-                        {file.name}
-                      </p>
-
-                      <p className="mt-1 text-xs text-slate-500">
-                        {(file.size / (1024 * 1024)).toFixed(2)} MB
-                      </p>
-                    </div>
-
-                  </div>
-                )}
-
-              </div>
-
-              {/* Detection settings */}
-              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 lg:col-span-2">
-
-                <h3 className="mb-5 text-lg font-semibold">
-                  Detection Settings
-                </h3>
-
-                <div className="mb-6">
-
-                  <div className="mb-3 flex items-center justify-between">
-
-                    <label className="text-sm text-slate-400">
-                      Confidence Threshold
-                    </label>
-
-                    <span className="rounded-lg bg-cyan-500/10 px-3 py-1 text-sm font-semibold text-cyan-400">
-                      {confidence.toFixed(2)}
-                    </span>
-
+                      Predictions below <strong className="text-slate-200">{thresholdPercent}%</strong>{' '}
+                      confidence are filtered out. Lower thresholds detect subtle anomalies; higher
+                      thresholds reduce false alarms. Default is 25% (0.25).
+                    </p>
                   </div>
 
-                  <input
-                    type="range"
-                    min="0.05"
-                    max="0.95"
-                    step="0.05"
-                    value={confidence}
-                    onChange={(e) => {
-                      setConfidence(Number(e.target.value))
-                      setResult(null)
-                      setSaveMessage('')
-                    }}
-                    className="w-full accent-cyan-400"
-                  />
-
-                  <div className="mt-2 flex justify-between text-xs text-slate-500">
-                    <span>0.05 · More detections</span>
-                    <span>0.95 · Higher confidence</span>
-                  </div>
-
-                </div>
-
-                <div className="mb-6 rounded-xl border border-slate-800 bg-slate-950 p-4">
-
-                  <p className="text-sm font-medium">
-                    Model Information
-                  </p>
-
-                  <div className="mt-3 space-y-2 text-sm text-slate-400">
-
-                    <div className="flex justify-between">
-                      <span>Architecture</span>
-                      <span className="text-slate-200">YOLOv8</span>
-                    </div>
-
-                    <div className="flex justify-between">
-                      <span>Model variant</span>
-                      <span className="text-slate-200">Nano</span>
-                    </div>
-
-                    <div className="flex justify-between">
-                      <span>Classes</span>
-                      <span className="text-slate-200">6</span>
-                    </div>
-
-                  </div>
-                </div>
-
-                <button
-                  onClick={handleDetection}
-                  disabled={!file || loading || reportLoading || csvLoading || savingInspection}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 px-4 py-3 font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-
-                  {loading ? (
-                    <>
-                      <LoaderCircle className="animate-spin" size={19} />
-                      Inspecting PCB...
-                    </>
-                  ) : (
-                    <>
-                      <ScanSearch size={19} />
-                      Detect Defects
-                    </>
-                  )}
-
-                </button>
-
-                {error && (
-                  <div className="mt-4 flex gap-2 rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-400">
-                    <AlertCircle size={18} className="shrink-0" />
-                    <span>{error}</span>
-                  </div>
-                )}
-
-              </div>
-
-            </section>
-
-            {/* Detection results */}
-            {result && (
-
-              <section className="space-y-6">
-
-                <div className="flex flex-wrap items-center justify-between gap-3">
-
-                  <div>
-                    <div className="flex items-center gap-2 text-emerald-400">
-                      <CheckCircle2 size={20} />
-
-                      <span className="text-sm font-medium">
-                        Inspection completed
-                      </span>
-                    </div>
-
-                    <h3 className="mt-2 text-2xl font-bold">
-                      Detection Results
-                    </h3>
-
-                    {savingInspection && (
-                      <p className="mt-2 text-sm text-cyan-400">
-                        Uploading images and saving inspection history...
-                      </p>
-                    )}
-
-                    {saveMessage && (
-                      <p
-                        className={`mt-2 text-sm ${
-                          saveMessage.startsWith('Inspection saved')
-                            ? 'text-emerald-400'
-                            : 'text-amber-400'
-                        }`}
-                      >
-                        {saveMessage}
-                      </p>
-                    )}
-
-                  </div>
-
-                  <div className="flex flex-wrap gap-3">
-
-                    <button
-                      onClick={handleDownloadReport}
-                      disabled={reportLoading || csvLoading || loading || savingInspection}
-                      className="flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {reportLoading ? (
-                        <>
-                          <LoaderCircle size={17} className="animate-spin" />
-                          Generating PDF...
-                        </>
-                      ) : (
-                        <>
-                          <Download size={17} />
-                          Download PDF
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      onClick={handleDownloadCsv}
-                      disabled={csvLoading || reportLoading || loading || savingInspection}
-                      className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-sm font-semibold text-emerald-400 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {csvLoading ? (
-                        <>
-                          <LoaderCircle size={17} className="animate-spin" />
-                          Exporting CSV...
-                        </>
-                      ) : (
-                        <>
-                          <FileSpreadsheet size={17} />
-                          Export CSV
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      onClick={resetInspection}
-                      disabled={reportLoading || csvLoading || savingInspection}
-                      className="rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:border-cyan-400 disabled:opacity-50"
-                    >
-                      New Inspection
-                    </button>
-
-                  </div>
-
-                </div>
-
-                {/* Summary cards */}
-                <div className="grid gap-4 sm:grid-cols-3">
-
-                  <ResultCard
-                    label="Total Defects"
-                    value={result.total_defects ?? 0}
-                  />
-
-                  <ResultCard
-                    label="Inference Time"
-                    value={`${Number(result.inference_time_ms ?? 0).toFixed(2)} ms`}
-                  />
-
-                  <ResultCard
-                    label="Image Dimensions"
-                    value={`${result.image_width} × ${result.image_height}`}
-                  />
-
-                </div>
-
-                {/* Image comparison */}
-                <div className="grid gap-6 lg:grid-cols-2">
-
-                  <ImagePanel
-                    title="Original Image"
-                    image={originalPreview}
-                  />
-
-                  <ImagePanel
-                    title="Annotated Detection Image"
-                    image={result.annotated_image}
-                  />
-
-                </div>
-
-                {/* Defect distribution */}
-                <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6">
-
-                  <h3 className="mb-5 text-lg font-semibold">
-                    Defect Distribution
-                  </h3>
-
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-
-                    {DEFECT_TYPES.map((defect) => (
-
-                      <div
-                        key={defect}
-                        className="rounded-xl border border-slate-800 bg-slate-950 p-4"
-                      >
-
-                        <p className="text-sm capitalize text-slate-400">
-                          {defect.replaceAll('_', ' ')}
-                        </p>
-
-                        <p className="mt-2 text-2xl font-bold text-cyan-400">
-                          {defectCounts[defect] ?? 0}
-                        </p>
-
-                      </div>
-                    ))}
-
-                  </div>
-
-                </div>
-
-                {/* Individual detection details */}
-                <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900">
-
-                  <div className="border-b border-slate-800 p-5">
-
-                    <h3 className="font-semibold">
-                      Individual Detections
-                    </h3>
-
-                    <p className="mt-1 text-sm text-slate-500">
-                      Defect class, confidence and bounding box coordinates.
+                  <div className="mb-5 rounded-xl border border-slate-800 bg-slate-950 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                      Active Model Profile
                     </p>
 
+                    <dl className="mt-2.5 space-y-2 text-xs">
+                      <div className="flex justify-between">
+                        <dt className="text-slate-400">Architecture</dt>
+                        <dd className="font-medium text-slate-200">YOLOv8</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-slate-400">Model Variant</dt>
+                        <dd className="font-medium text-slate-200">Nano (best.pt)</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="text-slate-400">Defect Classes</dt>
+                        <dd className="font-medium text-slate-200">6 Categories</dd>
+                      </div>
+                    </dl>
                   </div>
-
-                  <div className="overflow-x-auto">
-
-                    <table className="w-full text-left text-sm">
-
-                      <thead className="bg-slate-950 text-slate-400">
-                        <tr>
-                          <th className="p-4">#</th>
-                          <th className="p-4">Defect</th>
-                          <th className="p-4">Confidence</th>
-                          <th className="p-4">Coordinates</th>
-                        </tr>
-                      </thead>
-
-                      <tbody>
-
-                        {(result.detections || []).map((detection, index) => (
-
-                          <tr
-                            key={index}
-                            className="border-t border-slate-800"
-                          >
-
-                            <td className="p-4 text-slate-500">
-                              {index + 1}
-                            </td>
-
-                            <td className="p-4 font-medium capitalize text-slate-200">
-                              {(detection.defect || 'Unknown').replaceAll('_', ' ')}
-                            </td>
-
-                            <td className="p-4 text-cyan-400">
-                              {(Number(detection.confidence) * 100).toFixed(2)}%
-                            </td>
-
-                            <td className="p-4 text-xs text-slate-400">
-                              {JSON.stringify(detection.coordinates)}
-                            </td>
-
-                          </tr>
-
-                        ))}
-
-                        {(!result.detections ||
-                          result.detections.length === 0) && (
-
-                          <tr>
-                            <td
-                              colSpan="4"
-                              className="p-6 text-center text-slate-500"
-                            >
-                              No defects detected at this confidence threshold.
-                            </td>
-                          </tr>
-
-                        )}
-
-                      </tbody>
-
-                    </table>
-
-                  </div>
-
                 </div>
 
-              </section>
+                <div>
+                  <button
+                    type="button"
+                    onClick={handleDetection}
+                    disabled={
+                      !file || loading || reportLoading || csvLoading || savingInspection
+                    }
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-500 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {loading ? (
+                      <>
+                        <LoaderCircle className="animate-spin" size={18} aria-hidden="true" />
+                        <span>Inspecting PCB...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ScanSearch size={18} aria-hidden="true" />
+                        <span>
+                          {file ? 'Detect Defects' : 'Upload Image to Inspect'}
+                        </span>
+                      </>
+                    )}
+                  </button>
 
-            )}
+                  {error && (
+                    <AlertBanner variant="error" className="mt-4">
+                      {error}
+                    </AlertBanner>
+                  )}
+                </div>
+              </div>
+            </section>
 
+            {/* Detection Results */}
+            <InspectionResults
+              result={result}
+              originalPreview={originalPreview}
+              confidence={confidence}
+              savingInspection={savingInspection}
+              saveMessage={saveMessage}
+              reportLoading={reportLoading}
+              csvLoading={csvLoading}
+              loading={loading}
+              onDownloadReport={handleDownloadReport}
+              onDownloadCsv={handleDownloadCsv}
+              onReset={resetInspection}
+            />
+
+            {/* Defect Class Reference */}
+            <DefectReferenceSection />
           </>
         ) : activeTab === 'history' ? (
-          <InspectionHistory />
+          <Suspense fallback={<LoadingPanel message="Loading Inspection History..." />}>
+            <InspectionHistory />
+          </Suspense>
         ) : activeTab === 'analytics' ? (
-          <InspectionAnalytics />
+          <Suspense fallback={<LoadingPanel message="Loading Inspection Analytics..." />}>
+            <InspectionAnalytics />
+          </Suspense>
         ) : (
-          <InspectionComparison />
+          <Suspense fallback={<LoadingPanel message="Loading Inspection Comparison..." />}>
+            <InspectionComparison />
+          </Suspense>
         )}
 
         {/* Footer */}
-        <footer className="border-t border-slate-800 py-6 text-center text-xs text-slate-500">
-          PCBVision · YOLOv8 Nano · AI-Based PCB Quality Inspection
+        <footer className="border-t border-slate-800/80 py-6 text-center text-xs text-slate-400">
+          PCBVision · YOLOv8 Nano · AI-Based PCB Defect Detection &amp; Localization
         </footer>
-
       </main>
+
+      <ImageLightboxModal
+        isOpen={previewLightboxOpen}
+        imageSrc={originalPreview}
+        title={file ? `Uploaded PCB: ${file.name}` : 'Uploaded PCB Preview'}
+        subtitle={
+          file
+            ? `${formatImageTypeLabel(file.type)} · ${formatFileSize(file.size)}${
+                previewDimensions
+                  ? ` · ${previewDimensions.width} × ${previewDimensions.height} px`
+                  : ''
+              }`
+            : ''
+        }
+        onClose={() => setPreviewLightboxOpen(false)}
+      />
     </div>
   )
 }
 
-// Information card component.
-function InfoCard({ icon, label, value }) {
+function InfoCard({ icon, label, value, detail }) {
   return (
-    <div className="flex items-center gap-4 rounded-2xl border border-slate-800 bg-slate-900 p-5">
-
-      <div className="rounded-xl bg-cyan-500/10 p-3 text-cyan-400">
+    <div className="flex items-center gap-3.5 rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <div className="rounded-lg border border-cyan-500/25 bg-cyan-500/10 p-2.5 text-cyan-400">
         {icon}
       </div>
 
-      <div>
-        <p className="text-xs text-slate-500">{label}</p>
-        <p className="mt-1 font-semibold">{value}</p>
+      <div className="min-w-0">
+        <p className="text-xs text-slate-400">{label}</p>
+        <p className="mt-0.5 truncate text-sm font-semibold text-white sm:text-base">
+          {value}
+        </p>
+        {detail && <p className="truncate text-[11px] text-slate-500">{detail}</p>}
       </div>
-
-    </div>
-  )
-}
-
-// Result summary card component.
-function ResultCard({ label, value }) {
-  return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
-
-      <p className="text-sm text-slate-400">{label}</p>
-
-      <p className="mt-2 text-2xl font-bold text-cyan-400">
-        {value}
-      </p>
-
-    </div>
-  )
-}
-
-// Image display component.
-function ImagePanel({ title, image }) {
-  return (
-    <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900">
-
-      <div className="flex items-center gap-2 border-b border-slate-800 p-4">
-        <ImageIcon size={18} className="text-cyan-400" />
-        <h4 className="font-semibold">{title}</h4>
-      </div>
-
-      <div className="flex min-h-64 items-center justify-center bg-slate-950 p-3">
-
-        {image ? (
-          <img
-            src={image}
-            alt={title}
-            className="max-h-96 w-full object-contain"
-          />
-        ) : (
-          <p className="text-sm text-slate-500">
-            Image unavailable
-          </p>
-        )}
-
-      </div>
-
     </div>
   )
 }
