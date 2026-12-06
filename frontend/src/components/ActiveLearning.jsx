@@ -1,29 +1,20 @@
-import { useState, useEffect, useRef, useCallback } from "react"
+import { useState, useEffect, useCallback } from "react"
 import {
   Microscope,
-  CheckCircle2,
-  AlertTriangle,
-  CloseCircle,
   Edit,
-  Search,
   LoaderCircle,
   Save,
-  Image as ImageIcon,
-  Export,
+  XCircle,
 } from "lucide-react"
 
 import { useAuth } from "../contexts/useAuth"
-import { supabase } from "../lib/supabase"
-import { useDebounce } from "../lib/hooks"
-import { DEFECT_TYPES, getDefectMeta } from "../constants/defects"
-
-import { ConfidenceSlider } from "./ConfidenceSlider"
+import { formatDefectName, getDefectMeta } from "../constants/defects"
+import { AlertBanner } from "./StatusStates"
 
 export default function ActiveLearning() {
   const { user, session } = useAuth()
 
-  // State for uncertain images
-  const [uncertainImages, setUncertainImages] = useState([])
+  // State for active learning status and review
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
 
@@ -36,27 +27,20 @@ export default function ActiveLearning() {
     modified: [],
   })
 
-  // Pagination state
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(10)
+  // Annotation summary state
   const [totalImages, setTotalImages] = useState(0)
 
   // State for new annotation
   const [newAnnotationActive, setNewAnnotationActive] = useState(false)
-  const [annotationImageId, setAnnotationImageId] = useState(null)
 
-  // Debounced confidence
+  // Confidence threshold
   const [confidence, setConfidence] = useState(0.25)
 
   // API URL
   const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000"
 
-  // Fetch uncertain images from backend
-  useEffect(() => {
-    fetchUncertainImages()
-  }, [])
-
-  const fetchUncertainImages = async () => {
+  // Fetch uncertain images status from backend
+  const fetchUncertainImages = useCallback(async () => {
     setLoading(true)
     setError("")
 
@@ -75,9 +59,6 @@ export default function ActiveLearning() {
       }
 
       const data = await response.json()
-      // The status endpoint returns annotation count, not images directly
-      // We need to query a different approach - let's use the model to predict on unlabeled images
-      // For now, let's check if we have enough annotations to trigger retraining
       if (data.annotation_count >= 50) {
         setError(
           `✅ ${data.annotation_count} annotations accumulated - retraining ready! ${data.retrain_ready ? "Trigger retraining." : ""}`
@@ -96,7 +77,11 @@ export default function ActiveLearning() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [API_URL, session?.access_token])
+
+  useEffect(() => {
+    fetchUncertainImages()
+  }, [fetchUncertainImages])
 
   // Fetch uncertain images using model inference
   const fetchUncertainImagesFromModel = async () => {
@@ -104,28 +89,6 @@ export default function ActiveLearning() {
     setError("")
 
     try {
-      // Call the backend to get uncertain images
-      // This would need an endpoint that runs model inference on unlabeled data
-      // For now, we'll show a message that this feature needs backend support
-      const response = await fetch(
-        `${API_URL}/api/v1/detect`, // We'll use detect endpoint with a test image
-        {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${session?.access_token}`,
-            "Content-Type": "multipart/form-data",
-          },
-          body: new FormData({
-            // We need unlabeled images - this is a placeholder
-            file: null,
-            confidence: "0.25",
-          }),
-        }
-      )
-
-      // This is a placeholder - in a real implementation, there would be
-      // an endpoint that runs inference on a set of unlabeled images
-      // and returns uncertainty scores
       setLoading(false)
       setError(
         "Active learning inference endpoint not yet implemented. " +
@@ -138,14 +101,12 @@ export default function ActiveLearning() {
     }
   }
 
-  // Handle confidence threshold change
-  const handleConfidenceChange = (value) => {
-    setConfidence(value)
-  }
-
   // Submit user corrections
   const handleSubmitCorrections = async () => {
-    if (!selectedImage || !userCorrections.added.length && !userCorrections.removed.length) {
+    if (
+      !selectedImage ||
+      (userCorrections.added.length === 0 && userCorrections.removed.length === 0)
+    ) {
       setError("Please make at least one correction before submitting.")
       return
     }
@@ -154,20 +115,24 @@ export default function ActiveLearning() {
     setError("")
 
     try {
+      const formData = new FormData()
+      formData.append("image_path", selectedImage.image_path)
+      formData.append(
+        "annotations",
+        JSON.stringify({
+          added: userCorrections.added,
+          removed: userCorrections.removed,
+          modified: userCorrections.modified,
+        })
+      )
+      formData.append("user_id", user?.id || "unknown")
+
       const response = await fetch(`${API_URL}/api/v1/annotations`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${session?.access_token}`,
         },
-        body: new FormData({
-          image_path: selectedImage.image_path,
-          annotations: JSON.stringify({
-            added: userCorrections.added,
-            removed: userCorrections.removed,
-            modified: userCorrections.modified,
-          }),
-          user_id: user?.id || "unknown",
-        }),
+        body: formData,
       })
 
       if (!response.ok) {
@@ -199,53 +164,8 @@ export default function ActiveLearning() {
     }
   }
 
-  // Handle added bounding box change
-  const handleAddedBoxChange = (index, field, value) => {
-    setUserCorrections((prev) => {
-      const added = [...prev.added]
-      added[index][field] = value
-      return { ...prev, added }
-    })
-  }
-
-  // Handle remove bounding box toggle
-  const handleRemoveToggle = (index) => {
-    setUserCorrections((prev) => {
-      const removed = [...prev.removed]
-      removed[index] = !removed[index]
-      return { ...prev, removed }
-    })
-  }
-
   // Format confidence to percentage
   const confidencePercent = Math.round(confidence * 100)
-
-  // Get defect metadata
-  const getDefectMeta = (defectKey) => {
-    if (DEFECT_META[defectKey]) {
-      return DEFECT_META[defectKey]
-    }
-    return {
-      id: defectKey || "unknown",
-      label: formatDefectName(defectKey),
-      shortCode: "DF",
-      category: "Unclassified",
-      description: "Detected PCB surface anomaly.",
-      colorHex: "#94a3b8",
-      badgeClass: "border-slate-600 bg-slate-800 text-slate-200",
-      dotClass: "bg-slate-400",
-    }
-  }
-
-  // Format defect name
-  const formatDefectName = (defectKey) => {
-    if (!defectKey || typeof defectKey !== "string") {
-      return "Unknown"
-    }
-    return defectKey
-      .replaceAll("_", " ")
-      .replace(/\b\w/g, (char) => char.toUpperCase())
-  }
 
   return (
     <div className="min-h-screen bg-[#070b14] text-slate-100">
@@ -294,10 +214,12 @@ export default function ActiveLearning() {
               </div>
               <div>
                 <p className="text-sm text-slate-400">Retraining Threshold</p>
-                <p className="text-2xl font-bold {
-                  totalImages >= 50 ? "text-emerald-400" : "text-slate-400"
-                }">
-                  100
+                <p
+                  className={`text-2xl font-bold ${
+                    totalImages >= 50 ? "text-emerald-400" : "text-slate-400"
+                  }`}
+                >
+                  50
                 </p>
               </div>
             </div>
@@ -330,16 +252,15 @@ export default function ActiveLearning() {
                 </h3>
                 <p className="text-xs text-slate-400">
                   Current detections: {imagePredictions.length}
-                  {imagePredictions.length > 0 && (
+                  {imagePredictions.length > 0 &&
                     ` · Avg confidence: ${(
-                      imagePredictions.reduce(
+                      (imagePredictions.reduce(
                         (sum, d) => sum + (d.confidence || 0),
                         0
                       ) /
-                        imagePredictions.length
-                    ) * 100
-                  ).toFixed(1)}%`
-                  )}
+                        imagePredictions.length) *
+                      100
+                    ).toFixed(1)}%`}
                 </p>
               </div>
 
@@ -360,7 +281,6 @@ export default function ActiveLearning() {
                     userCorrections.removed?.includes(predIndex) || false
 
                   if (!isRemoved) {
-                    const confidencePct = Math.round(pred.confidence * 100)
                     const meta = getDefectMeta(pred.defect)
                     const { x1, y1, x2, y2 } = pred.coordinates
 
@@ -426,12 +346,13 @@ export default function ActiveLearning() {
                             onClick={() =>
                               setUserCorrections((prev) => ({
                                 ...prev,
-                                removed: [...prev.removed, boxIndex + 100], // Use offset to distinguish from model predictions
+                                removed: [...prev.removed, boxIndex + 100],
                               }))
+                            }
                             className="absolute top-1 right-1 text-xs text-red-400 hover:text-red-300"
                             title="Remove this box"
                           >
-                            <CloseCircle size={12} aria-hidden="true" />
+                            <XCircle size={12} aria-hidden="true" />
                           </button>
                         </div>
                       )
@@ -452,7 +373,7 @@ export default function ActiveLearning() {
                           Defect Class
                         </label>
                         <select
-                          ref="defectSelect"
+                          aria-label="Defect Class"
                           onChange={(e) =>
                             setUserCorrections((prev) => ({
                               ...prev,
@@ -463,7 +384,8 @@ export default function ActiveLearning() {
                                   confidence: confidence,
                                 },
                               ],
-                            })}
+                            }))
+                          }
                         >
                           <option value="mouse_bite">Mouse Bite</option>
                           <option value="spur">Spur</option>
@@ -517,6 +439,7 @@ export default function ActiveLearning() {
                 <Edit size={14} aria-hidden="true" />
                 <span>Add Annotation</span>
               </button>
+              </div>
             </div>
 
             {/* Right: Prediction Details */}
@@ -539,9 +462,6 @@ export default function ActiveLearning() {
                   <tbody>
                     {imagePredictions.map((pred, index) => {
                       const confidencePct = Math.round(pred.confidence * 100)
-                      const meta = getDefectMeta(pred.defect)
-                      const isRemoved =
-                        userCorrections.removed?.includes(index) || false
 
                       return (
                         <tr key={index} className="border-t border-slate-800/80">
@@ -606,7 +526,7 @@ export default function ActiveLearning() {
                                 className="text-red-400 hover:text-red-300 text-xs"
                                 title="Remove this prediction"
                               >
-                                <CloseCircle size={13} aria-hidden="true" />
+                                <XCircle size={13} aria-hidden="true" />
                               </button>
                             </div>
                           </td>
@@ -629,7 +549,7 @@ export default function ActiveLearning() {
               <div className="mt-6 pt-4 border-t border-slate-800/50">
                 <h4 className="text-sm font-medium text-slate-400 mb-3">
                   Correction Summary
-                </div>
+                </h4>
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <div>
                     <p className="text-slate-400">Added:</p>
@@ -667,16 +587,17 @@ export default function ActiveLearning() {
             </h2>
 
             <p className="text-slate-500 mb-6">
-              Select an image from the uncertain images list to begin review, or
-              {" "}
-              <button
-                onClick={fetchUncertainImagesFromModel}
-                className="flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400">
-                <LoaderCircle size={16} className="animate-spin mr-2" />
-                Fetch Uncertain Images
-              </button>
-            }
-          </p>
+              Select an image from the uncertain images list to begin review, or trigger uncertain image discovery.
+            </p>
+            <button
+              type="button"
+              onClick={fetchUncertainImagesFromModel}
+              className="inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400"
+            >
+              <LoaderCircle size={16} className="animate-spin mr-2" />
+              Fetch Uncertain Images
+            </button>
+          </div>
         )}
       </div>
     </div>
