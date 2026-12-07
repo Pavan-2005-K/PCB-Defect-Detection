@@ -6,6 +6,11 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException
 
+from app.api.active_learning_helpers import (
+    clamp_min_threshold,
+    count_corrections,
+    sanitize_annotation_user_id,
+)
 from app.core.auth import get_current_user
 
 router = APIRouter(prefix="/api/v1", tags=["Active Learning"])
@@ -37,7 +42,7 @@ async def submit_annotations(
     full_annotation = {
         "id": ann_id,
         "image_path": image_path,
-        "user_id": user_id or current_user.get("id", "unknown"),
+        "user_id": sanitize_annotation_user_id(user_id, current_user),
         "timestamp": timestamp,
         "corrections": annotation_data,
     }
@@ -59,13 +64,16 @@ async def get_annotation_status(
     current_user: dict = Depends(get_current_user),
 ):
     """Get status of accumulated annotations for retraining."""
+    threshold = clamp_min_threshold(min_count)
     ann_dir = Path("active_learning_annotations")
 
     if not ann_dir.exists():
         return {
             "annotation_count": 0,
             "retrain_ready": False,
-            "annotations_needed": max(0, min_count),
+            "annotations_needed": threshold,
+            "sample_annotations": [],
+            "min_threshold": threshold,
         }
 
     ann_files = sorted(ann_dir.glob("*.json"))
@@ -80,19 +88,19 @@ async def get_annotation_status(
                     "id": data.get("id"),
                     "image_path": data.get("image_path"),
                     "timestamp": data.get("timestamp"),
-                    "corrections_count": len(data.get("corrections", {}).get("bounding_boxes", [])),
+                    "corrections_count": count_corrections(data.get("corrections")),
                 })
         except Exception:
             continue
 
-    needed = max(0, min_count - annotation_count)
+    needed = max(0, threshold - annotation_count)
 
     return {
         "annotation_count": annotation_count,
-        "retrain_ready": annotation_count >= min_count,
+        "retrain_ready": annotation_count >= threshold,
         "annotations_needed": needed,
         "sample_annotations": annotations,
-        "min_threshold": min_count,
+        "min_threshold": threshold,
     }
 
 
